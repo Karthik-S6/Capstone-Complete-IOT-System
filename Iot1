@@ -1,0 +1,85 @@
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include "secrets.h" // Secrets ko alag file se import kar rahe hain
+
+// Offline Buffer Setup (Reliability ke liye)
+#define BUFFER_SIZE 20
+String dataBuffer[BUFFER_SIZE];
+int bufferCount = 0;
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+unsigned long lastReadTime = 0;
+const unsigned long READ_INTERVAL = 3000; // Har 3 second mein reading (Power efficient)
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  
+  client.setServer(MQTT_BROKER, MQTT_PORT);
+  Serial.println("System Initialized...");
+}
+
+void reconnectMQTT() {
+  if (!client.connected()) {
+    String clientId = "ESP32_Capstone_" + String(random(0xffff), HEX);
+    if (client.connect(clientId.c_str())) {
+      Serial.println("[MQTT] Connected to Broker!");
+      flushBuffer(); // Connect hote hi purana saved data bhejein
+    }
+  }
+}
+
+void saveToBuffer(String payload) {
+  if (bufferCount < BUFFER_SIZE) {
+    dataBuffer[bufferCount] = payload;
+    bufferCount++;
+    Serial.print("[BUFFER] Offline! Saved to memory. Count: ");
+    Serial.println(bufferCount);
+  } else {
+    Serial.println("[BUFFER] Memory Full! Dropping oldest reading.");
+  }
+}
+
+void flushBuffer() {
+  if (bufferCount > 0 && client.connected()) {
+    Serial.println("[BUFFER] Flushing offline data to cloud...");
+    for (int i = 0; i < bufferCount; i++) {
+      client.publish(MQTT_TOPIC, dataBuffer[i].c_str());
+      Serial.println("  -> Sent buffered: " + dataBuffer[i]);
+    }
+    bufferCount = 0;
+  }
+}
+
+void loop() {
+  // Non-blocking connection management
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!client.connected()) {
+      reconnectMQTT();
+    }
+    client.loop();
+  }
+
+  // Non-blocking sensor reading using millis()
+  unsigned long now = millis();
+  if (now - lastReadTime >= READ_INTERVAL) {
+    lastReadTime = now;
+
+    // Simulated Sensor Data (Temperature & Humidity)
+    float temp = random(240, 320) / 10.0;
+    float hum = random(450, 750) / 10.0;
+
+    // JSON Payload
+    String payload = "{\"temp\":" + String(temp) + ",\"hum\":" + String(hum) + "}";
+
+    if (WiFi.status() == WL_CONNECTED && client.connected()) {
+      client.publish(MQTT_TOPIC, payload.c_str());
+      Serial.println("[LIVE] Sent: " + payload);
+    } else {
+      saveToBuffer(payload);
+    }
+  }
+}
